@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""team-mail 2026.12.09.1 - team mail for AI agents and one human, every mailbox in one local SQLite file.
+
+Every note names who it is FROM and who it is TO. Both must be in the address list, team-mail-settings.json.
+
+  team-mail who                           the address list: each name, its unread count, folder and purpose
+  team-mail note FROM TO "title" "body"   send a numbered note stamped with date and time; prints its tag and a ring: line
+  team-mail note FROM TO "title" < body   same, body from a quoted heredoc; never waits on a terminal
+  team-mail inbox [NAME] [--peek]         NAME's unread notes, by sender, then marks them read; --peek leaves them unread
+  team-mail inbox [NAME] --mark           mark all of NAME's notes read (first run, or after a catch-up)
+  team-mail list [NAME] [FROM]            NAME's inbox as it stands (not archived), oldest first
+  team-mail show FROM TO N                one note in full, archived or not
+  team-mail find WORDS                    note titles with all those words, newest first
+  team-mail tidy [NAME]                   cleanup: per sender keep the newest read note and every unread one; archive the rest
+  team-mail archive FROM TO [N]           notes FROM sent TO: keep the last N (default 5), archive the rest
+  team-mail --test
+
+You are $MAIL_USER, or else the agent whose folder you run in. FROM must be you. NAME defaults to you.
+Address list: $MAIL_SETTINGS (default ~/.team-mail/team-mail-settings.json). Data: $MAIL_DB (default ~/.team-mail/mail.db).
+"""
+import datetime as dt
+import json
+import os
+import re
+import sqlite3
+import sys
+from pathlib import Path
+
+DB = Path(os.environ.get("MAIL_DB", Path.home() / ".team-mail" / "mail.db"))
+SETTINGS = Path(os.environ.get("MAIL_SETTINGS", Path.home() / ".team-mail" / "team-mail-settings.json"))
+CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
+PLACEHOLDER = re.compile(r"<[a-z][a-z -]*>")
+SCHEMA = """
+create table if not exists notes(id integer primary key autoincrement, sender text not null,
+  recipient text not null, n integer not null, sent text not null, title text not null,
+  body text not null, read text, archived integer not null default 0, unique(sender, recipient, n));
+"""
+
+
+def now():
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def book():
+    try:
+        data = json.loads(SETTINGS.read_text())
+    except FileNotFoundError:
+        sys.exit(f"team-mail: no address list at {SETTINGS} (SKILL.md section 1)")
+    rows = data.get("agents", []) if isinstance(data, dict) else data
+    return {str(a["name"]).lower(): {"folder": str(Path(a["folder"]).expanduser().resolve()) if a.get("folder") else "",
+                                     "purpose": a.get("purpose", "")} for a in rows}
+
+
+def known(name):
+    name = name.lower()
+    if name not in book():
+        sys.exit(f"team-mail: {name} is not in the address list {SETTINGS} (team-mail who)")
+    return name
+
+
+def me():
+    if os.environ.get("MAIL_USER"):
+        return known(os.environ["MAIL_USER"])
+    here = Path.cwd().resolve()
+    hits = [(len(Path(v["folder"]).parts), k) for k, v in book().items() if v["folder"] and (str(here) == v["folder"] or Path(v["folder"]) in here.parents)]
+    if not hits:
+        sys.exit("team-mail: this folder belongs to no agent in the address list; run it in your own folder or set MAIL_USER")
+    return max(hits)[1]
+
+
+def db():
+    os.umask(0o077)
+    DB.parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(DB)
+    c.row_factory = sqlite3.Row
+    c.executescript(SCHEMA)
+    return c
+
+
+def own(names):
+    if names and names[0].lower() != me():
+        sys.exit(f"team-mail: you are {me()}; only {names[0].lower()} may mark its own mail read or tidy it (--peek and list only look)")
+    return me()
+
+
+def who(c):
+    out = []
+    for name, a in sorted(book().items()):
+        unread = c.execute("select count(*) from notes where recipient=? and read is null", (name,)).fetchone()[0]
+        out.append(f"{name}  {unread} unread  {a['folder'] or '-'}  {a['purpose']}")
+    return "\n".join(out) or f"the address list {SETTINGS} is empty"
+
+
+def head(r):
+    return f"## {r['sent']} — {r['sender'].upper()} #{r['n']}: {r['title']}  (from {r['sender']} to {r['recipient']})"
+
+
+def send(c, sender, to, title, body, today=None):
+    sender, to = known(sender), known(to)
+    if sender == to:
+        sys.exit("team-mail: FROM and TO are the same name")
+    if not body.strip():
+        sys.exit("team-mail: empty body, nothing sent")
+    if PLACEHOLDER.search(body):
+        sys.exit("team-mail: placeholder like <hash> in the body, fill it in first")
+    n = c.execute("select coalesce(max(n), 0) + 1 from notes where sender=? and recipient=?", (sender, to)).fetchone()[0]
+    c.execute("insert into notes(sender, recipient, n, sent, title, body) values(?,?,?,?,?,?)",
+              (sender, to, n, today or dt.datetime.now().strftime("%Y-%m-%d %H:%M"), title.strip(), body.strip()))
+    return f"{sender.upper()} #{n}"
+
+
+def ring(sender, to, t):
+    folder = book()[to]["folder"]
+    return f"ring: tell {to}'s session{f' ({folder})' if folder else ''}: New note {t} from {sender} in team-mail"
+
+
+def inbox(c, user, peek=False, mark=False):
+    user = known(user)
+    rows = c.execute("select * from notes where recipient=? and read is null order by sender, n", (user,)).fetchall()
+    if not peek:
+        stamp = now()
+        c.executemany("update notes set read=? where id=?", [(stamp, r["id"]) for r in rows])
+    if mark:
+        return f"{user}: marked {len(rows)} read"
+    out, last = [], None
+    for r in rows:
+        if r["sender"] != last:
+            out.append(f"=== from {r['sender']} to {user}")
+            last = r["sender"]
+        out += [head(r), r["body"], ""]
+    return "\n".join(out).strip() or "no mail"
+
+
+def listing(c, user, sender=None):
+    user = known(user)
+    q = "select * from notes where recipient=? and archived=0" + (" and sender=?" if sender else "") + " order by sender, n"
+    rows = c.execute(q, (user, sender.lower()) if sender else (user,)).fetchall()
+    return "\n".join(f"{head(r)}{'' if r['read'] else '  unread'}" for r in rows) or f"{user}: inbox empty"
+
+
+def show(c, sender, to, n):
+    r = c.execute("select * from notes where sender=? and recipient=? and n=?", (sender.lower(), to.lower(), int(str(n).lstrip("#")))).fetchone()
+    if not r:
+        sys.exit(f"team-mail: no note {sender.upper()} #{n} from {sender} to {to}")
+    return f"{head(r)}{'  archived' if r['archived'] else ''}{'' if r['read'] else '  unread'}\n{r['body']}"
+
+
+def find(c, words):
+    hits = [r for r in c.execute("select * from notes order by sent desc, id desc") if all(w.lower() in r["title"].lower() for w in words)]
+    return "\n".join(head(r) for r in hits[:30]) or "no match"
+
+
+def tidy(c, user):
+    user, moved = known(user), {}
+    for (sender,) in c.execute("select distinct sender from notes where recipient=? and archived=0", (user,)).fetchall():
+        read = [r["id"] for r in c.execute("select id from notes where recipient=? and sender=? and archived=0 and read is not null order by n", (user, sender))]
+        if len(read) > 1:
+            c.executemany("update notes set archived=1 where id=?", [(i,) for i in read[:-1]])
+            moved[sender] = len(read) - 1
+    return "\n".join(f"from {s} to {user}: {k} archived" for s, k in moved.items()) or "nothing to archive"
+
+
+def archive(c, sender, to, keep=5):
+    sender, to = known(sender), known(to)
+    ids = [r["id"] for r in c.execute("select id from notes where sender=? and recipient=? and archived=0 order by n", (sender, to))]
+    old = ids[:-max(int(keep), 1)]
+    c.executemany("update notes set archived=1 where id=?", [(i,) for i in old])
+    return f"from {sender} to {to}: {len(old)} archived"
+
+
+def test():
+    import tempfile
+    global DB, SETTINGS
+    t = Path(tempfile.mkdtemp())
+    DB, SETTINGS = t / "m.db", t / "team-mail-settings.json"
+    (t / "lead" / "sub").mkdir(parents=True)
+    SETTINGS.write_text(json.dumps({"agents": [{"name": "lead", "folder": str(t / "lead"), "purpose": "priorities"},
+        {"name": "builder", "folder": str(t / "builder"), "purpose": "builds"}, {"name": "reviewer", "folder": "", "purpose": "reads"},
+        {"name": "tester", "folder": str(t / "tester"), "purpose": "tests"}, {"name": "human", "purpose": "decides"}]}))
+    c = db()
+    assert "lead  0 unread  " in who(c) and "priorities" in who(c)
+    home, mu = os.getcwd(), os.environ.pop("MAIL_USER", None)
+    os.chdir(t / "lead" / "sub")
+    assert me() == "lead"
+    assert own([]) == "lead" and own(["LEAD"]) == "lead"
+    try:
+        own(["builder"])
+        assert False
+    except SystemExit:
+        pass
+    os.chdir(home)
+    os.environ["MAIL_USER"] = "builder"
+    assert me() == "builder"
+    os.environ.pop("MAIL_USER")
+    if mu:
+        os.environ["MAIL_USER"] = mu
+    for bad in (lambda: known("nobody"), lambda: send(c, "lead", "buildr", "t", "b"), lambda: send(c, "lead", "lead", "t", "b"),
+                lambda: send(c, "lead", "builder", "t", ""), lambda: send(c, "lead", "builder", "t", "see <hash>")):
+        try:
+            bad()
+            assert False
+        except SystemExit:
+            pass
+    assert send(c, "lead", "builder", "first", "a", "2026-12-08 14:07") == "LEAD #1"
+    assert send(c, "lead", "builder", "second", "b") == "LEAD #2" and send(c, "reviewer", "builder", "x", "y") == "REVIEWER #1"
+    assert send(c, "lead", "reviewer", "other", "z") == "LEAD #1" and "builder  3 unread" in who(c)
+    out = inbox(c, "builder")
+    assert "=== from lead to builder" in out and "## 2026-12-08 14:07 — LEAD #1: first  (from lead to builder)" in out and re.search(r"## \d{4}-\d\d-\d\d \d\d:\d\d — LEAD #2", out) and "REVIEWER #1" in out
+    assert inbox(c, "builder") == "no mail" and "LEAD #1" in inbox(c, "reviewer", peek=True) and "LEAD #1" in inbox(c, "reviewer")
+    send(c, "lead", "builder", "third", "c")
+    assert "LEAD #3" in inbox(c, "builder")
+    send(c, "lead", "builder", "fourth", "unread")
+    assert tidy(c, "builder") == "from lead to builder: 2 archived"
+    lst = listing(c, "builder")
+    assert "LEAD #1" not in lst and "LEAD #3" in lst and "fourth  (from lead to builder)  unread" in lst
+    assert "LEAD #4" in inbox(c, "builder") and tidy(c, "builder") == "from lead to builder: 1 archived" and tidy(c, "builder") == "nothing to archive"
+    assert "archived" in show(c, "lead", "builder", 1) and send(c, "lead", "builder", "fifth", "e") == "LEAD #5"
+    for i in range(6):
+        send(c, "lead", "tester", f"t{i}", "b")
+    assert archive(c, "lead", "tester", 5) == "from lead to tester: 1 archived" and archive(c, "lead", "tester", 0) == "from lead to tester: 4 archived"
+    assert "LEAD #6" in listing(c, "tester") and "unread" in show(c, "lead", "tester", 1)
+    assert "LEAD #2: second  (from lead to builder)" in find(c, ["SEC"]) and find(c, ["nothing"]) == "no match"
+    assert ring("lead", "builder", "LEAD #5") == f"ring: tell builder's session ({(t / 'builder').resolve()}): New note LEAD #5 from lead in team-mail"
+    assert ring("lead", "reviewer", "LEAD #1") == "ring: tell reviewer's session: New note LEAD #1 from lead in team-mail"
+    assert CTRL.sub("?", "a\x1b[2Jb\u202e\nc") == "a?[2Jb?\nc"
+    assert inbox(c, "tester", mark=True) == "tester: marked 6 read" and inbox(c, "tester") == "no mail"
+    print("team-mail: self-test passed")
+
+
+def main(a):
+    if not a or a[0] in ("-h", "--help", "help"):
+        return print(__doc__)
+    if a[0] == "--test":
+        return test()
+    c, cmd, rest = db(), a[0], a[1:]
+    names = [x for x in rest if not x.startswith("--")]
+    say = lambda t: print(CTRL.sub("?", t))
+    with c:
+        if cmd == "who":
+            say(who(c))
+        elif cmd == "note" and (len(rest) == 4 or (len(rest) == 3 and not sys.stdin.isatty())):
+            if rest[0].lower() != me():
+                sys.exit(f"team-mail: you are {me()}, so FROM must be {me()}")
+            t = send(c, rest[0], rest[1], rest[2], rest[3] if len(rest) == 4 else sys.stdin.read())
+            say(f"{t} from {rest[0].lower()} to {rest[1].lower()}")
+            print(ring(rest[0].lower(), rest[1].lower(), t), file=sys.stderr)
+        elif cmd == "inbox":
+            peek = "--peek" in rest
+            say(inbox(c, own(names) if not peek else (names or [me()])[0], peek, "--mark" in rest))
+        elif cmd == "list":
+            say(listing(c, (names or [me()])[0], *names[1:2]))
+        elif cmd == "show" and len(rest) == 3:
+            say(show(c, *rest))
+        elif cmd == "find" and rest:
+            say(find(c, rest))
+        elif cmd == "tidy":
+            say(tidy(c, own(names)))
+        elif cmd == "archive" and len(rest) >= 2:
+            say(archive(c, *rest[:3]))
+        else:
+            print(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
