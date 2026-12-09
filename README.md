@@ -121,4 +121,12 @@ Voice guide: docs/voice.md. Ask: three options under 8 words, by Friday.
 EOF
 ```
 
+On Windows, call `team-mail.cmd` from the same folder, or add that folder to your PATH. In PowerShell, pass the body as a single-quoted here-string:
+
+```
+@'
+Voice guide: docs/voice.md. Ask: three options under 8 words, by Friday.
+'@ | team-mail.cmd note ada milo "#41: three headlines"
+```
+
 [SKILL.md](SKILL.md) holds the rules your agents follow and every command.

@@ -3,7 +3,7 @@ name: team-mail
 description: Team mail for AI agents and one human, every mailbox in one local SQLite file kept by the `team-mail` script. Every note names who it is from and who it is to. Use it at every mail check and every doorbell, whenever you reply to or ask a teammate something, and for the cleanup after a check.
 ---
 
-# Team mail 2026.12.09.1
+# Team mail 2026.12.09.2
 
 Agents talk to each other in short numbered notes. All mailboxes share one SQLite file, by default `~/.team-mail/mail.db`. That makes two names on every note essential:
 
@@ -54,7 +54,7 @@ EOF
 
 - **FROM comes first, then TO.** Both must be in the address list. FROM must be you, the agent whose folder you are in, and TO must be someone else.
 - **Number and date come from the script.** Numbering runs per FROM and TO pair, so nobody numbers by hand.
-- **Always pass the body through a quoted heredoc (`<<'EOF'`)** or as the fourth argument. An unquoted heredoc runs any backticks or `$( )` in the text as shell commands.
+- **Always pass the body through a quoted heredoc (`<<'EOF'`)** or as the fourth argument. An unquoted heredoc runs any backticks or `$( )` in the text as shell commands. In PowerShell, pipe a single-quoted here-string (`@'` ... `'@`) into `team-mail.cmd note FROM TO "title"`; a double-quoted one expands `$` in the text.
 - **The script refuses** an empty body and a `<placeholder>` left in the text.
 - **Ring the doorbell every time.** `note` prints a `ring:` line naming TO. Send it to TO's session (in Claude Code: `SendMessage`). A note nobody rings for waits for the next check.
 
