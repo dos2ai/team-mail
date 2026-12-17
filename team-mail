@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""team-mail 2026.12.09.1 - team mail for AI agents and one human, every mailbox in one local SQLite file.
+"""team-mail 2026.12.17.1 - team mail for AI agents and one human, every mailbox in one local SQLite file.
 
 Every note names who it is FROM and who it is TO. Both must be in the address list, team-mail-settings.json.
 
@@ -12,7 +12,6 @@ Every note names who it is FROM and who it is TO. Both must be in the address li
   team-mail show FROM TO N                one note in full, archived or not
   team-mail find WORDS                    note titles with all those words, newest first
   team-mail tidy [NAME]                   cleanup: per sender keep the newest read note and every unread one; archive the rest
-  team-mail archive FROM TO [N]           notes FROM sent TO: keep the last N (default 5), archive the rest
   team-mail --test
 
 You are $MAIL_USER, or else the agent whose folder you run in. FROM must be you. NAME defaults to you.
@@ -91,8 +90,14 @@ def who(c):
     return "\n".join(out) or f"the address list {SETTINGS} is empty"
 
 
+def local(sent):
+    if not sent.endswith("Z"):
+        return sent
+    return dt.datetime.strptime(sent, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
+
+
 def head(r):
-    return f"## {r['sent']} — {r['sender'].upper()} #{r['n']}: {r['title']}  (from {r['sender']} to {r['recipient']})"
+    return f"## {local(r['sent'])} — {r['sender'].upper()} #{r['n']}: {r['title']}  (from {r['sender']} to {r['recipient']})"
 
 
 def send(c, sender, to, title, body, today=None):
@@ -105,7 +110,7 @@ def send(c, sender, to, title, body, today=None):
         sys.exit("team-mail: placeholder like <hash> in the body, fill it in first")
     n = c.execute("select coalesce(max(n), 0) + 1 from notes where sender=? and recipient=?", (sender, to)).fetchone()[0]
     c.execute("insert into notes(sender, recipient, n, sent, title, body) values(?,?,?,?,?,?)",
-              (sender, to, n, today or dt.datetime.now().strftime("%Y-%m-%d %H:%M"), title.strip(), body.strip()))
+              (sender, to, n, today or now(), title.strip(), body.strip()))
     return f"{sender.upper()} #{n}"
 
 
@@ -146,7 +151,7 @@ def show(c, sender, to, n):
 
 
 def find(c, words):
-    hits = [r for r in c.execute("select * from notes order by sent desc, id desc") if all(w.lower() in r["title"].lower() for w in words)]
+    hits = [r for r in c.execute("select * from notes order by id desc") if all(w.lower() in r["title"].lower() for w in words)]
     return "\n".join(head(r) for r in hits[:30]) or "no match"
 
 
@@ -158,14 +163,6 @@ def tidy(c, user):
             c.executemany("update notes set archived=1 where id=?", [(i,) for i in read[:-1]])
             moved[sender] = len(read) - 1
     return "\n".join(f"from {s} to {user}: {k} archived" for s, k in moved.items()) or "nothing to archive"
-
-
-def archive(c, sender, to, keep=5):
-    sender, to = known(sender), known(to)
-    ids = [r["id"] for r in c.execute("select id from notes where sender=? and recipient=? and archived=0 order by n", (sender, to))]
-    old = ids[:-max(int(keep), 1)]
-    c.executemany("update notes set archived=1 where id=?", [(i,) for i in old])
-    return f"from {sender} to {to}: {len(old)} archived"
 
 
 def test():
@@ -217,13 +214,15 @@ def test():
     assert "archived" in show(c, "lead", "builder", 1) and send(c, "lead", "builder", "fifth", "e") == "LEAD #5"
     for i in range(6):
         send(c, "lead", "tester", f"t{i}", "b")
-    assert archive(c, "lead", "tester", 5) == "from lead to tester: 1 archived" and archive(c, "lead", "tester", 0) == "from lead to tester: 4 archived"
     assert "LEAD #6" in listing(c, "tester") and "unread" in show(c, "lead", "tester", 1)
+    assert c.execute("select sent from notes where sender='lead' and n=2").fetchone()[0].endswith("Z")
+    send(c, "reviewer", "tester", "utc", "u", "2026-12-08T14:07:00Z")
+    assert f"## {dt.datetime(2026, 12, 8, 14, 7, tzinfo=dt.timezone.utc).astimezone():%Y-%m-%d %H:%M} — REVIEWER #1: utc" in show(c, "reviewer", "tester", 1)
     assert "LEAD #2: second  (from lead to builder)" in find(c, ["SEC"]) and find(c, ["nothing"]) == "no match"
     assert ring("lead", "builder", "LEAD #5") == f"ring: tell builder's session ({(t / 'builder').resolve()}): New note LEAD #5 from lead in team-mail"
     assert ring("lead", "reviewer", "LEAD #1") == "ring: tell reviewer's session: New note LEAD #1 from lead in team-mail"
     assert CTRL.sub("?", "a\x1b[2Jb\u202e\nc") == "a?[2Jb?\nc"
-    assert inbox(c, "tester", mark=True) == "tester: marked 6 read" and inbox(c, "tester") == "no mail"
+    assert inbox(c, "tester", mark=True) == "tester: marked 7 read" and inbox(c, "tester") == "no mail"
     print("team-mail: self-test passed")
 
 
@@ -255,8 +254,6 @@ def main(a):
             say(find(c, rest))
         elif cmd == "tidy":
             say(tidy(c, own(names)))
-        elif cmd == "archive" and len(rest) >= 2:
-            say(archive(c, *rest[:3]))
         else:
             print(__doc__)
 

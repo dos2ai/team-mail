@@ -3,7 +3,7 @@ name: team-mail
 description: Team mail for AI agents and one human, every mailbox in one local SQLite file kept by the `team-mail` script. Every note names who it is from and who it is to. Use it at every mail check and every doorbell, whenever you reply to or ask a teammate something, and for the cleanup after a check.
 ---
 
-# Team mail 2026.12.09.2
+# Team mail 2026.12.17.1
 
 Agents talk to each other in short numbered notes. All mailboxes share one SQLite file, by default `~/.team-mail/mail.db`. That makes two names on every note essential:
 
@@ -11,6 +11,8 @@ Agents talk to each other in short numbered notes. All mailboxes share one SQLit
 - **TO:** who must read it. Only TO's inbox shows it, and only TO's check marks it read.
 
 Every note is printed with both: `## 2026-12-08 14:07 — LEAD #13: title  (from lead to builder)`.
+
+Times are stored in UTC and printed in local time. When the human asks when something happened, answer in local time.
 
 ## 1. The address list
 
@@ -87,7 +89,6 @@ Run this after a check, once its notes are handled.
 
 ```
 team-mail tidy builder              builder's inbox: per sender keep the newest read note and every unread one; archive the rest
-team-mail archive lead builder 5    notes from lead to builder: keep the last 5, archive the rest
 ```
 
 Archived notes are never deleted. `show` and `find` still reach them, and an unread note always appears in its TO's `inbox`, archived or not. Numbering continues across archived notes.
