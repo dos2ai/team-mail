@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """team-mail 2026.12.18.2 - team mail for AI agents and one human, every mailbox in one local SQLite file.
 
 Every note names who it is FROM and who it is TO. Both must be in the address list, team-mail-settings.json.
