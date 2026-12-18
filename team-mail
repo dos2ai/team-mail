@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""team-mail 2026.12.17.1 - team mail for AI agents and one human, every mailbox in one local SQLite file.
+"""team-mail 2026.12.18.1 - team mail for AI agents and one human, every mailbox in one local SQLite file.
 
 Every note names who it is FROM and who it is TO. Both must be in the address list, team-mail-settings.json.
 
@@ -34,6 +34,7 @@ create table if not exists notes(id integer primary key autoincrement, sender te
   recipient text not null, n integer not null, sent text not null, title text not null,
   body text not null, read text, archived integer not null default 0, unique(sender, recipient, n));
 """
+EXTRA = {"agent": "integer", "via": "text"}
 
 
 def now():
@@ -57,6 +58,12 @@ def known(name):
     return name
 
 
+def folder_owner():
+    here = Path.cwd().resolve()
+    hits = [(len(Path(v["folder"]).parts), k) for k, v in book().items() if v["folder"] and (str(here) == v["folder"] or Path(v["folder"]) in here.parents)]
+    return max(hits)[1] if hits else ""
+
+
 def me():
     if os.environ.get("MAIL_USER"):
         return known(os.environ["MAIL_USER"])
@@ -73,6 +80,10 @@ def db():
     c = sqlite3.connect(DB)
     c.row_factory = sqlite3.Row
     c.executescript(SCHEMA)
+    cols = {r["name"] for r in c.execute("pragma table_info(notes)")}
+    for k, t in EXTRA.items():
+        if k not in cols:
+            c.execute(f"alter table notes add column {k} {t}")
     return c
 
 
@@ -96,8 +107,15 @@ def local(sent):
     return dt.datetime.strptime(sent, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
 
 
+def origin(r):
+    if r["agent"] is None or book().get(r["sender"], {}).get("folder"):
+        return ""
+    where = f" in {r['via']}'s folder" if r["via"] else ""
+    return f"  (sent from an agent session{where})" if r["agent"] else (f"  (sent{where})" if where else "")
+
+
 def head(r):
-    return f"## {local(r['sent'])} — {r['sender'].upper()} #{r['n']}: {r['title']}  (from {r['sender']} to {r['recipient']})"
+    return f"## {local(r['sent'])} — {r['sender'].upper()} #{r['n']}: {r['title']}  (from {r['sender']} to {r['recipient']}){origin(r)}"
 
 
 def send(c, sender, to, title, body, today=None):
@@ -109,8 +127,8 @@ def send(c, sender, to, title, body, today=None):
     if PLACEHOLDER.search(body):
         sys.exit("team-mail: placeholder like <hash> in the body, fill it in first")
     n = c.execute("select coalesce(max(n), 0) + 1 from notes where sender=? and recipient=?", (sender, to)).fetchone()[0]
-    c.execute("insert into notes(sender, recipient, n, sent, title, body) values(?,?,?,?,?,?)",
-              (sender, to, n, today or now(), title.strip(), body.strip()))
+    c.execute("insert into notes(sender, recipient, n, sent, title, body, agent, via) values(?,?,?,?,?,?,?,?)",
+              (sender, to, n, today or now(), title.strip(), body.strip(), int(bool(os.environ.get("CLAUDECODE"))), folder_owner()))
     return f"{sender.upper()} #{n}"
 
 
@@ -223,6 +241,24 @@ def test():
     assert ring("lead", "reviewer", "LEAD #1") == "ring: tell reviewer's session: New note LEAD #1 from lead in team-mail"
     assert CTRL.sub("?", "a\x1b[2Jb\u202e\nc") == "a?[2Jb?\nc"
     assert inbox(c, "tester", mark=True) == "tester: marked 7 read" and inbox(c, "tester") == "no mail"
+    cc = os.environ.pop("CLAUDECODE", None)
+    os.chdir(t / "lead")
+    send(c, "human", "tester", "plain", "p")
+    os.environ["CLAUDECODE"] = "1"
+    send(c, "human", "tester", "spoof", "s")
+    os.chdir(t)
+    send(c, "human", "tester", "nofolder", "n")
+    send(c, "lead", "tester", "agent", "a")
+    os.chdir(home)
+    os.environ.pop("CLAUDECODE")
+    if cc:
+        os.environ["CLAUDECODE"] = cc
+    assert show(c, "human", "tester", 1).splitlines()[0].endswith("(from human to tester)  (sent in lead's folder)  unread")
+    assert "(from human to tester)  (sent from an agent session in lead's folder)" in show(c, "human", "tester", 2)
+    assert "(from human to tester)  (sent from an agent session)  unread" in show(c, "human", "tester", 3)
+    assert show(c, "lead", "tester", 7).splitlines()[0].endswith("(from lead to tester)  unread")
+    c.execute("update notes set agent=null where sender='human' and n=2")
+    assert show(c, "human", "tester", 2).splitlines()[0].endswith("(from human to tester)  unread")
     print("team-mail: self-test passed")
 
 
