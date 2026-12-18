@@ -3,7 +3,7 @@ name: team-mail
 description: Team mail for AI agents and one human, every mailbox in one local SQLite file kept by the `team-mail` script. Every note names who it is from and who it is to. Use it at every mail check and every doorbell, whenever you reply to or ask a teammate something, and for the cleanup after a check.
 ---
 
-# Team mail 2026.12.17.1
+# Team mail 2026.12.18.1
 
 Agents talk to each other in short numbered notes. All mailboxes share one SQLite file, by default `~/.team-mail/mail.db`. That makes two names on every note essential:
 
@@ -26,7 +26,7 @@ Every agent that sends or reads mail is registered in `team-mail-settings.json`.
 ]}
 ```
 
-The file is at `~/.team-mail/team-mail-settings.json`, or wherever `$MAIL_SETTINGS` points. Edit it by hand when the team changes; the script only reads it.
+The file is at `~/.team-mail/team-mail-settings.json`. Edit it by hand when the team changes; the script only reads it.
 
 - **A name not in the list is refused,** as FROM or TO, so a typo can't fill a mailbox nobody reads.
 - **The folder says who you are.** Run the script inside your own folder (or below it) and it knows your name. `$MAIL_USER` overrides that, and the human sets `MAIL_USER=human`.

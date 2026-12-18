@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""team-mail 2026.12.18.1 - team mail for AI agents and one human, every mailbox in one local SQLite file.
+"""team-mail 2026.12.18.2 - team mail for AI agents and one human, every mailbox in one local SQLite file.
 
 Every note names who it is FROM and who it is TO. Both must be in the address list, team-mail-settings.json.
 
@@ -15,7 +15,7 @@ Every note names who it is FROM and who it is TO. Both must be in the address li
   team-mail --test
 
 You are $MAIL_USER, or else the agent whose folder you run in. FROM must be you. NAME defaults to you.
-Address list: $MAIL_SETTINGS (default ~/.team-mail/team-mail-settings.json). Data: $MAIL_DB (default ~/.team-mail/mail.db).
+Address list: ~/.team-mail/team-mail-settings.json. Data: ~/.team-mail/mail.db.
 """
 import datetime as dt
 import json
@@ -25,8 +25,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
-DB = Path(os.environ.get("MAIL_DB", Path.home() / ".team-mail" / "mail.db"))
-SETTINGS = Path(os.environ.get("MAIL_SETTINGS", Path.home() / ".team-mail" / "team-mail-settings.json"))
+DB = Path.home() / ".team-mail" / "mail.db"
+SETTINGS = Path.home() / ".team-mail" / "team-mail-settings.json"
 CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
 PLACEHOLDER = re.compile(r"<[a-z][a-z -]*>")
 SCHEMA = """
